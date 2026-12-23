@@ -1,0 +1,33 @@
+name: proof-b
+on: { push: { branches: ['proof/scout-1223-b'] } }
+permissions: { contents: read }
+jobs:
+  p:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with: { node-version: 26.15.1 }
+      - run: |
+          npm i -g pnpm@12.15.0 && pnpm install --frozen-lockfile --ignore-scripts --filter "{./apps/desktop}..."
+      - name: rename head
+        run: cd apps/desktop && npx vitest run electron/fs-ipc.test.ts electron/plugin-files.test.ts --reporter=verbose 2>&1 | grep -E "rename|letter case|Tests|FAIL|Error:" || true
+      - name: rename base
+        run: |
+          cp apps/desktop/electron/fs-ipc.ts keep.ts
+          git fetch -q --depth=1 origin main && git show FETCH_HEAD:apps/desktop/electron/fs-ipc.ts > apps/desktop/electron/fs-ipc.ts
+          (cd apps/desktop && npx vitest run electron/fs-ipc.test.ts --reporter=verbose 2>&1 | grep -E "letter case|Tests|FAIL|Error:") || true
+          mv keep.ts apps/desktop/electron/fs-ipc.ts
+      - name: staged terminal in the shipped Electron
+        if: always()
+        run: |
+          mkdir "$RUNNER_TEMP/e" && (cd "$RUNNER_TEMP/e" && npm init -y >/dev/null && npm i electron@44.12.1 --no-audit --no-fund && node node_modules/electron/install.js)
+          node -e "import('./apps/desktop/scripts/stage-native-deps.mjs').then(m=>{m.stageNodePty({out:process.env.RUNNER_TEMP+'/staged'})})"
+          find "$RUNNER_TEMP/staged/node-pty" -name '*.node'
+          mkdir -p "$RUNNER_TEMP/staged/w/node_modules" && cp -R "$RUNNER_TEMP/staged/node-pty" "$RUNNER_TEMP/staged/w/node_modules/node-pty" && cp proof/pty.js "$RUNNER_TEMP/staged/w/"
+          cd "$RUNNER_TEMP/staged/w" && export ELECTRON_RUN_AS_NODE=1
+          N=600; [ "$RUNNER_OS" = Windows ] && N=60
+          "$(cd "$RUNNER_TEMP/e" && ELECTRON_RUN_AS_NODE= node -p "require('electron')")" pty.js $N 2>&1 | grep -v AttachConsole | grep -E "node-pty|before|after|RESULT|Error"
